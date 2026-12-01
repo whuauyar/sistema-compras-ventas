@@ -303,7 +303,7 @@ export async function plantillaProductos(empresaId: number, conDatos: boolean) {
     'Importación de productos',
     '1. Llene la hoja "Productos" desde la fila 2. No cambie ni mueva la primera fila (encabezados).',
     '2. Columnas con * son obligatorias. Pase el mouse sobre cada encabezado para ver su ayuda.',
-    '3. Deje "Codigo" vacío para crear productos: el sistema asigna P00001, P00002…',
+    '3. Deje "Codigo" vacío para crear productos: el sistema asigna P0000000001, P0000000002…',
     '4. Si escribe un código que ya existe, ese producto se actualiza con los datos de la fila.',
     `5. Unidades: ${UNIDADES.map((u) => `${u.codigo} = ${u.nombre}`).join(', ')}.`,
     '6. Afectación IGV: Gravado (10), Exonerado (20) o Inafecto (30). El precio de venta va con IGV.',

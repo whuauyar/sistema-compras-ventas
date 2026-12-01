@@ -176,7 +176,7 @@ export default class CatalogoController {
   async crearProducto(ctx: HttpContext) {
     const d = await ctx.request.validateUsing(productoValidator)
     await this.validar(ctx.empresa.id, d)
-    // El código lo asigna el sistema (P00001…); el que envíe el cliente se ignora
+    // El código lo asigna el sistema (P0000000001…); el que envíe el cliente se ignora
     const producto = await db.transaction(async (trx) => {
       const [codigo] = await siguientesCodigos(trx, ctx.empresa.id)
       return Producto.create(

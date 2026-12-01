@@ -9,7 +9,7 @@ import Categoria from '#models/categoria'
 import Producto from '#models/producto'
 import Stock from '#models/stock'
 import Auditoria from '#models/auditoria'
-import { siguientesCodigos } from '#services/producto_service'
+import { DIGITOS_CODIGO, siguientesCodigos } from '#services/producto_service'
 import {
   MAX_FILAS,
   importarProductos,
@@ -68,30 +68,56 @@ async function preparar() {
 test.group('Código automático de producto', (group) => {
   group.each.setup(() => testUtils.db().withGlobalTransaction())
 
-  test('empresa sin productos empieza en P00001', async ({ assert }) => {
-    const empresa = await crearEmpresa(await crearUsuario())
-    const codigos = await db.transaction((trx) => siguientesCodigos(trx, empresa.id, 3))
-    assert.deepEqual(codigos, ['P00001', 'P00002', 'P00003'])
+  const base = (empresaId: number) => ({
+    empresaId,
+    unidad: 'NIU',
+    tipAfeIgv: '10',
+    controlaStock: true,
+    precioVenta: 1,
+    stockMinimo: 0,
+    activo: true,
   })
 
-  test('continúa el mayor código existente respetando su ancho', async ({ assert }) => {
+  test('empresa sin productos empieza en P0000000001 con ancho fijo', async ({ assert }) => {
     const empresa = await crearEmpresa(await crearUsuario())
-    const base = {
-      empresaId: empresa.id,
-      unidad: 'NIU',
-      tipAfeIgv: '10',
-      controlaStock: true,
-      precioVenta: 1,
-      stockMinimo: 0,
-      activo: true,
-    }
+    const codigos = await db.transaction((trx) => siguientesCodigos(trx, empresa.id, 3))
+    assert.deepEqual(codigos, ['P0000000001', 'P0000000002', 'P0000000003'])
+    assert.isTrue(codigos.every((c) => c.length === 1 + DIGITOS_CODIGO))
+  })
+
+  test('continúa el mayor correlativo aunque los códigos previos tengan otro ancho', async ({
+    assert,
+  }) => {
+    const empresa = await crearEmpresa(await crearUsuario())
     await Producto.createMany([
-      { ...base, codigo: 'P0001', nombre: 'Uno' },
-      { ...base, codigo: 'P0009', nombre: 'Nueve' },
-      { ...base, codigo: 'ARROZ-5', nombre: 'Código manual antiguo' },
+      { ...base(empresa.id), codigo: 'P0001', nombre: 'Uno' },
+      { ...base(empresa.id), codigo: 'P9', nombre: 'Nueve' },
+      { ...base(empresa.id), codigo: 'ARROZ-5', nombre: 'Código manual antiguo' },
     ])
     const [codigo] = await db.transaction((trx) => siguientesCodigos(trx, empresa.id))
-    assert.equal(codigo, 'P0010')
+    assert.equal(codigo, 'P0000000010')
+  })
+
+  test('ignora códigos demasiado largos en vez de desbordar', async ({ assert }) => {
+    const empresa = await crearEmpresa(await crearUsuario())
+    await Producto.createMany([
+      { ...base(empresa.id), codigo: 'P0000000007', nombre: 'Siete' },
+      { ...base(empresa.id), codigo: 'P' + '9'.repeat(25), nombre: 'Manual larguísimo' },
+    ])
+    const [codigo] = await db.transaction((trx) => siguientesCodigos(trx, empresa.id))
+    assert.equal(codigo, 'P0000000008')
+  })
+
+  test('crece más allá de 10 dígitos y se detiene al agotar la numeración', async ({ assert }) => {
+    const empresa = await crearEmpresa(await crearUsuario())
+    await Producto.create({ ...base(empresa.id), codigo: 'P99999999999', nombre: 'Tope' })
+    const [codigo] = await db.transaction((trx) => siguientesCodigos(trx, empresa.id))
+    assert.equal(codigo, 'P100000000000')
+
+    await Producto.create({ ...base(empresa.id), codigo: 'P' + '9'.repeat(15), nombre: 'Último' })
+    await assert.rejects(async () => {
+      await db.transaction((trx) => siguientesCodigos(trx, empresa.id))
+    }, /agotó la numeración/)
   })
 })
 
