@@ -4,7 +4,7 @@ import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { toast } from 'sonner'
 import { BadgeCheck, CircleAlert, CircleX, FileKey2, KeyRound, Plus, RefreshCw, Trash2 } from 'lucide-react'
 import { api, mensajeError } from '@/lib/api'
-import { useSesion } from '@/lib/sesion'
+import { NOMBRE_DOCUMENTO, useSesion, type DocumentoVenta } from '@/lib/sesion'
 import { FORMATOS } from '@/lib/sunat'
 import { cn } from '@/lib/utils'
 import { Boton, Campo, Cargando, Encabezado, Entrada, Insignia, Selector, Tarjeta } from '@/components/ui'
@@ -22,7 +22,15 @@ interface EmpresaLocal {
   formato_impresion: string
   permitir_venta_sin_stock: boolean
   sunat_api_key: string
+  documentos_venta?: DocumentoVenta[]
+  documento_venta_predeterminado?: DocumentoVenta
 }
+
+const DOCUMENTOS: Array<{ valor: DocumentoVenta; ayuda: string }> = [
+  { valor: '03', ayuda: 'Comprobante electrónico a consumidor final (se envía a SUNAT).' },
+  { valor: '01', ayuda: 'Comprobante electrónico a clientes con RUC (se envía a SUNAT).' },
+  { valor: 'NS', ayuda: 'Documento interno de despacho: descuenta stock y registra el cobro, no se envía a SUNAT.' },
+]
 
 interface CuentaBancaria { banco: string; tipo_cuenta: string; moneda: 'PEN' | 'USD'; numero: string; cci?: string | null; titular?: string | null }
 interface Billetera { tipo: 'yape' | 'plin' | 'tunki' | 'otro'; numero: string; titular?: string | null }
@@ -471,22 +479,51 @@ function EnComprobantes({ remota, guardar }: { remota: Remota; guardar: Guardar 
 
 function Preferencias({ empresa }: { empresa: EmpresaLocal }) {
   const qc = useQueryClient()
+  const { recargar } = useSesion()
   const { register, handleSubmit, reset, formState } = useForm<Pick<EmpresaLocal, 'formato_impresion' | 'permitir_venta_sin_stock'>>()
+  const [documentos, setDocumentos] = useState<DocumentoVenta[]>(['03', '01'])
+  const [predeterminado, setPredeterminado] = useState<DocumentoVenta>('03')
   useEffect(() => {
     reset({ formato_impresion: empresa.formato_impresion, permitir_venta_sin_stock: empresa.permitir_venta_sin_stock })
+    setDocumentos(empresa.documentos_venta?.length ? empresa.documentos_venta : ['03', '01'])
+    setPredeterminado(empresa.documento_venta_predeterminado ?? '03')
   }, [empresa, reset])
+  const alternar = (d: DocumentoVenta) => {
+    const nuevos = documentos.includes(d) ? documentos.filter((x) => x !== d) : DOCUMENTOS.map((x) => x.valor).filter((x) => x === d || documentos.includes(x))
+    if (nuevos.length === 0) return toast.error('Debe quedar al menos un documento habilitado.')
+    setDocumentos(nuevos)
+    if (!nuevos.includes(predeterminado)) setPredeterminado(nuevos[0])
+  }
   const guardar = handleSubmit(async (d) => {
     try {
-      await api.put('/empresa', d)
+      await api.put('/empresa', { ...d, documentos_venta: documentos, documento_venta_predeterminado: predeterminado })
       toast.success('Preferencias guardadas.')
       qc.invalidateQueries({ queryKey: ['empresa'] })
+      await recargar() // el POS lee los documentos habilitados de la sesión
     } catch (e) {
       toast.error(mensajeError(e))
     }
   })
   return (
     <Tarjeta titulo="Preferencias de este sistema" descripcion="No se envían a SUNAT.">
-      <form onSubmit={guardar} className="flex max-w-md flex-col gap-4">
+      <form onSubmit={guardar} className="flex max-w-xl flex-col gap-5">
+        <fieldset className="flex flex-col gap-2">
+          <legend className="mb-1 text-sm font-medium text-slate-700">Documentos que se pueden emitir en ventas</legend>
+          {DOCUMENTOS.map((doc) => (
+            <label key={doc.valor} className="flex items-start gap-2 rounded-md border border-slate-200 p-3 text-sm has-[:checked]:border-acento-600 has-[:checked]:bg-acento-50/40">
+              <input type="checkbox" className="mt-0.5 size-4 accent-acento-600" checked={documentos.includes(doc.valor)} onChange={() => alternar(doc.valor)} />
+              <span>
+                <span className="font-medium">{NOMBRE_DOCUMENTO[doc.valor]}</span>
+                <span className="block text-xs text-slate-500">{doc.ayuda}</span>
+              </span>
+            </label>
+          ))}
+        </fieldset>
+        <Campo etiqueta="Documento predeterminado en el POS" ayuda="Si el cliente tiene RUC y la factura está habilitada, el POS propone factura.">
+          <Selector value={predeterminado} onChange={(e) => setPredeterminado(e.target.value as DocumentoVenta)}>
+            {documentos.map((d) => <option key={d} value={d}>{NOMBRE_DOCUMENTO[d]}</option>)}
+          </Selector>
+        </Campo>
         <Campo etiqueta="Formato de impresión por defecto" ayuda="Cada sucursal, caja o usuario puede tener el suyo.">
           <Selector {...register('formato_impresion')}>{FORMATOS.map((f) => <option key={f.valor} value={f.valor}>{f.etiqueta}</option>)}</Selector>
         </Campo>

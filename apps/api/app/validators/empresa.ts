@@ -1,4 +1,5 @@
 import vine from '@vinejs/vine'
+import { DOCUMENTOS_VENTA } from '#constants/ventas'
 import { FORMATOS_IMPRESION } from '#constants/sunat'
 
 const ruc = vine
@@ -62,6 +63,8 @@ export const actualizarEmpresaValidator = vine.compile(
     nombre_comercial: vine.string().trim().maxLength(255).nullable().optional(),
     formato_impresion: vine.enum(FORMATOS_IMPRESION).optional(),
     permitir_venta_sin_stock: vine.boolean().optional(),
+    documentos_venta: vine.array(vine.enum(DOCUMENTOS_VENTA)).minLength(1).distinct().optional(),
+    documento_venta_predeterminado: vine.enum(DOCUMENTOS_VENTA).optional(),
   })
 )
 

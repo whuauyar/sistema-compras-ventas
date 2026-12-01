@@ -79,6 +79,16 @@ export default class Venta extends BaseModel {
   @column()
   declare comprobanteId: number | null
 
+  /** Nota de salida: numeración interna (no va a SUNAT). */
+  @column()
+  declare serieInterna: string | null
+
+  @column()
+  declare correlativoInterno: number | null
+
+  @column()
+  declare numeroInterno: string | null
+
   @column()
   declare createdBy: number | null
 

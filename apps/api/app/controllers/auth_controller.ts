@@ -26,6 +26,8 @@ export async function sesionDe(usuario: Usuario) {
       razon_social: m.empresa.razonSocial,
       nombre_comercial: m.empresa.nombreComercial,
       entorno: m.empresa.entorno,
+      documentos_venta: m.empresa.documentosVenta ?? ['03', '01'],
+      documento_venta_predeterminado: m.empresa.documentoVentaPredeterminado ?? '03',
       rol: { id: m.rol.id, nombre: m.rol.nombre },
       permisos: m.rol.permisos.map((p) => p.codigo).filter((c) => topes.get(m.empresaId)!.has(c)),
     })),

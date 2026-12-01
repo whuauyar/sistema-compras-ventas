@@ -25,7 +25,10 @@ async function stockDe(productoId: number, almacenId: number) {
 test.group('Catálogo: categorías, productos, clientes y proveedores', (group) => {
   group.each.setup(() => testUtils.db().withGlobalTransaction())
 
-  test('crea categoría y producto; impide códigos duplicados', async ({ client, assert }) => {
+  test('crea categoría y producto con código automático; impide códigos de barras duplicados', async ({
+    client,
+    assert,
+  }) => {
     const { admin, empresa } = await escenario()
     const cat = await client
       .post('/api/v1/categorias')
@@ -48,7 +51,8 @@ test.group('Catálogo: categorías, productos, clientes y proveedores', (group) 
     assert.equal(editada.body().nombre, 'Abarrotes y más')
 
     const datos = {
-      codigo: 'az-01',
+      codigo: 'IGNORADO',
+      codigo_barras: '7750000000011',
       nombre: 'Azúcar 1kg',
       categoria_id: cat.body().id,
       unidad: 'NIU',
@@ -58,10 +62,24 @@ test.group('Catálogo: categorías, productos, clientes y proveedores', (group) 
     }
     const p = await client.post('/api/v1/productos').loginAs(admin).headers(h(empresa)).json(datos)
     p.assertStatus(201)
-    assert.equal(p.body().codigo, 'AZ-01')
-    ;(
-      await client.post('/api/v1/productos').loginAs(admin).headers(h(empresa)).json(datos)
-    ).assertStatus(422)
+    assert.match(p.body().codigo, /^P\d+$/, 'el código lo asigna el sistema')
+    const repetido = await client
+      .post('/api/v1/productos')
+      .loginAs(admin)
+      .headers(h(empresa))
+      .json(datos)
+    repetido.assertStatus(422)
+    repetido.assertBodyContains({ errores: [{ campo: 'codigo_barras' }] })
+    const segundo = await client
+      .post('/api/v1/productos')
+      .loginAs(admin)
+      .headers(h(empresa))
+      .json({ ...datos, codigo_barras: null })
+    assert.equal(
+      Number(segundo.body().codigo.slice(1)),
+      Number(p.body().codigo.slice(1)) + 1,
+      'correlativo'
+    )
     ;(
       await client
         .post('/api/v1/productos')
@@ -74,7 +92,7 @@ test.group('Catálogo: categorías, productos, clientes y proveedores', (group) 
       .post('/api/v1/productos')
       .loginAs(admin)
       .headers(h(empresa))
-      .json({ ...datos, codigo: 'SRV', unidad: 'ZZ', controla_stock: true })
+      .json({ ...datos, codigo_barras: null, unidad: 'ZZ', controla_stock: true })
     assert.isFalse(servicio.body().controla_stock)
 
     const edit = await client
@@ -84,7 +102,7 @@ test.group('Catálogo: categorías, productos, clientes y proveedores', (group) 
       .json({ ...datos, precio_venta: 5 })
     assert.equal(edit.body().precio_venta, 5)
     const lista = await client
-      .get('/api/v1/productos?buscar=AZ-01&estado=activos')
+      .get(`/api/v1/productos?buscar=${p.body().codigo}&estado=activos`)
       .loginAs(admin)
       .headers(h(empresa))
     assert.equal(lista.body().meta.total, 1)

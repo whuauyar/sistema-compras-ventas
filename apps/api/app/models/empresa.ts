@@ -1,4 +1,5 @@
 import { DateTime } from 'luxon'
+import { aJson } from '#models/columnas'
 import { BaseModel, column, hasMany, manyToMany } from '@adonisjs/lucid/orm'
 import type { HasMany, ManyToMany } from '@adonisjs/lucid/types/relations'
 import type { FormatoImpresion } from '#constants/sunat'
@@ -64,6 +65,13 @@ export default class Empresa extends BaseModel {
 
   @column()
   declare permitirVentaSinStock: boolean
+
+  /** Documentos que se pueden emitir al vender: '03' boleta, '01' factura, 'NS' nota de salida. */
+  @column({ prepare: aJson })
+  declare documentosVenta: string[]
+
+  @column()
+  declare documentoVentaPredeterminado: string
 
   @column({ consume: (v) => Number(v) })
   declare igvTasa: number

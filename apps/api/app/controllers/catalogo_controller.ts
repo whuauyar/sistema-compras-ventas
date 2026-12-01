@@ -7,8 +7,12 @@ import Producto from '#models/producto'
 import { categoriaValidator, listadoValidator, productoValidator } from '#validators/inventario'
 import { ReglaNegocioError } from '#exceptions/regla_negocio_error'
 import { auditarCtx } from '#services/auditoria_service'
+import { siguientesCodigos } from '#services/producto_service'
+import { importarProductos, plantillaProductos } from '#services/importacion_service'
+import { readFile } from 'node:fs/promises'
 import { SunatGateway } from '#integrations/sunat/sunat_service'
 import { ubigeoQueryValidator } from '#validators/empresa'
+import { importarArchivoValidator } from '#validators/inventario'
 
 /** El ubigeo casi no cambia: se guarda en memoria por proceso. */
 const cacheUbigeo = new Map<string, Array<{ id: string; nombre: string }>>()
@@ -19,7 +23,31 @@ export function limpiarCacheUbigeo() {
 }
 
 /** Categorías y productos (catálogo). */
+const XLSX = 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'
+
 export default class CatalogoController {
+  /** Plantilla Excel de productos; con ?con_datos=1 trae el catálogo actual. */
+  async plantillaProductos(ctx: HttpContext) {
+    const conDatos = ['1', 'true'].includes(String(ctx.request.qs().con_datos ?? ''))
+    const archivo = await plantillaProductos(ctx.empresa.id, conDatos)
+    ctx.response.header('content-type', XLSX)
+    ctx.response.header(
+      'content-disposition',
+      `attachment; filename="${conDatos ? 'productos.xlsx' : 'plantilla-productos.xlsx'}"`
+    )
+    return archivo
+  }
+
+  /** Importa productos desde la plantilla: todo o nada. */
+  async importarProductos(ctx: HttpContext) {
+    const { archivo } = await ctx.request.validateUsing(importarArchivoValidator)
+    const resultado = await importarProductos(ctx.empresa.id, await readFile(archivo.tmpPath!))
+    await auditarCtx(ctx, 'producto.importar', 'producto', null, {
+      despues: { archivo: archivo.clientName, ...resultado, codigos_asignados: undefined },
+    })
+    return resultado
+  }
+
   /** Ubigeo INEI/SUNAT desde la API: regiones → provincias (region_id) → distritos (provincia_id). */
   async ubigeo(ctx: HttpContext) {
     const nivel = ctx.params.nivel as string
@@ -148,7 +176,14 @@ export default class CatalogoController {
   async crearProducto(ctx: HttpContext) {
     const d = await ctx.request.validateUsing(productoValidator)
     await this.validar(ctx.empresa.id, d)
-    const producto = await Producto.create({ ...this.mapear(d), empresaId: ctx.empresa.id })
+    // El código lo asigna el sistema (P00001…); el que envíe el cliente se ignora
+    const producto = await db.transaction(async (trx) => {
+      const [codigo] = await siguientesCodigos(trx, ctx.empresa.id)
+      return Producto.create(
+        { ...this.mapear(d), codigo, empresaId: ctx.empresa.id },
+        { client: trx }
+      )
+    })
     await auditarCtx(ctx, 'producto.crear', 'producto', producto.id, { despues: d })
     return ctx.response.created(producto)
   }
@@ -168,7 +203,6 @@ export default class CatalogoController {
 
   private mapear(d: Awaited<ReturnType<typeof productoValidator.validate>>) {
     return {
-      codigo: d.codigo,
       codigoBarras: d.codigo_barras ?? null,
       nombre: d.nombre,
       descripcion: d.descripcion ?? null,
@@ -184,15 +218,17 @@ export default class CatalogoController {
 
   private async validar(
     empresaId: number,
-    d: { codigo: string; categoria_id?: number | null },
+    d: { codigo_barras?: string | null; categoria_id?: number | null },
     excluirId?: number
   ) {
-    const q = Producto.query().where({ empresaId, codigo: d.codigo })
-    if (excluirId) q.whereNot('id', excluirId)
-    if (await q.first())
-      throw new ReglaNegocioError('El código ya existe.', [
-        { campo: 'codigo', mensaje: 'Código en uso.' },
-      ])
+    if (d.codigo_barras) {
+      const q = Producto.query().where({ empresaId, codigoBarras: d.codigo_barras })
+      if (excluirId) q.whereNot('id', excluirId)
+      if (await q.first())
+        throw new ReglaNegocioError('El código de barras ya está asignado a otro producto.', [
+          { campo: 'codigo_barras', mensaje: 'Código de barras en uso.' },
+        ])
+    }
     if (
       d.categoria_id &&
       !(await Categoria.query().where({ id: d.categoria_id, empresaId }).first())

@@ -4,7 +4,17 @@ import type { TransactionClientContract } from '@adonisjs/lucid/types/database'
 import { ReglaNegocioError } from '#exceptions/regla_negocio_error'
 import { SunatApiError } from '#integrations/sunat/sunat_errors'
 import { estadoCuota, redondearMonto } from '#domain/kardex'
-import type { ClienteComprobante, ItemComprobante } from '#domain/reglas_comprobante'
+import {
+  calcularTotales,
+  type ClienteComprobante,
+  type ItemComprobante,
+} from '#domain/reglas_comprobante'
+import {
+  NOMBRE_DOCUMENTO_VENTA,
+  NOTA_SALIDA,
+  SERIE_NOTA_SALIDA,
+  type DocumentoVenta,
+} from '#constants/ventas'
 import {
   almacenDeEmpresa,
   productosDeEmpresa,
@@ -13,6 +23,7 @@ import {
 import { ComprobanteService } from '#services/comprobante_service'
 import { aperturaAbiertaDeCaja, registrarMovimientoCaja } from '#services/caja_service'
 import Almacen from '#models/almacen'
+import AperturaCaja from '#models/apertura_caja'
 import Cliente from '#models/cliente'
 import Cobro from '#models/cobro'
 import CuentaCobrar from '#models/cuenta_cobrar'
@@ -33,7 +44,7 @@ export const METODOS_PAGO = [
 export type MetodoPago = (typeof METODOS_PAGO)[number]
 
 export interface DatosVenta {
-  tipoDocumento: '01' | '03'
+  tipoDocumento: DocumentoVenta
   serie?: string
   almacenId?: number
   cajaId?: number | null
@@ -67,6 +78,24 @@ export class VentaService {
    * Si la API rechaza el comprobante por validación, la venta se revierte (stock y cuentas) y se informa el error.
    */
   async registrar(empresa: Empresa, usuarioId: number, permisos: Set<string>, d: DatosVenta) {
+    const habilitados = empresa.documentosVenta ?? ['03', '01']
+    if (!habilitados.includes(d.tipoDocumento)) {
+      throw new ReglaNegocioError(
+        `La empresa no tiene habilitada la ${NOMBRE_DOCUMENTO_VENTA[d.tipoDocumento].toLowerCase()} para vender.`,
+        [
+          {
+            campo: 'tipo_documento',
+            mensaje: 'Documento no habilitado en Configuración → Empresa.',
+          },
+        ]
+      )
+    }
+    const esNotaSalida = d.tipoDocumento === NOTA_SALIDA
+    if (!esNotaSalida && !permisos.has('comprobantes.emitir')) {
+      throw new ReglaNegocioError('No tiene permiso para emitir boletas ni facturas.', [
+        { campo: 'tipo_documento', mensaje: 'Use una nota de salida o pida el permiso.' },
+      ])
+    }
     const cliente = await this.resolverCliente(empresa.id, d)
     const productos = await productosDeEmpresa(
       empresa.id,
@@ -122,7 +151,7 @@ export class VentaService {
     sucursalId ??= almacen.sucursalId
 
     const datosComprobante = {
-      tipoDocumento: d.tipoDocumento,
+      tipoDocumento: d.tipoDocumento as '01' | '03',
       serie: d.serie,
       sucursalId,
       moneda: d.moneda,
@@ -131,7 +160,10 @@ export class VentaService {
       cliente,
       items: itemsComprobante,
     }
-    const { serie, totales } = await this.comprobantes.validarVenta(empresa, datosComprobante)
+    // La nota de salida no pasa por las reglas de SUNAT: solo se calculan sus totales
+    const { serie, totales } = esNotaSalida
+      ? { serie: null, totales: calcularTotales(itemsComprobante, empresa.igvTasa) }
+      : await this.comprobantes.validarVenta(empresa, datosComprobante)
 
     const pagos = this.validarPagos(d, totales.total)
 
@@ -139,7 +171,7 @@ export class VentaService {
       const nueva = await Venta.create(
         {
           empresaId: empresa.id,
-          sucursalId: serie.sucursalId ?? sucursalId!,
+          sucursalId: serie?.sucursalId ?? sucursalId!,
           almacenId: almacen.id,
           cajaId: d.cajaId ?? null,
           aperturaCajaId: aperturaId,
@@ -160,6 +192,7 @@ export class VentaService {
           vuelto: pagos.vuelto,
           estado: 'completada',
           createdBy: usuarioId,
+          ...(esNotaSalida ? await this.numerarNotaSalida(trx, empresa.id) : {}),
         },
         { client: trx }
       )
@@ -252,10 +285,12 @@ export class VentaService {
       return nueva
     })
 
+    if (esNotaSalida) return { venta, comprobante: null }
+
     try {
       const comprobante = await this.comprobantes.emitirVenta(empresa, usuarioId, {
         ...datosComprobante,
-        serie: serie.serie,
+        serie: serie!.serie,
         ventaId: venta.id,
       })
       venta.comprobanteId = comprobante.id
@@ -272,6 +307,76 @@ export class VentaService {
       }
       throw error
     }
+  }
+
+  /**
+   * Siguiente número de nota de salida de la empresa (NS01-00000001…).
+   * El bloqueo consultivo serializa las ventas simultáneas de la misma empresa.
+   */
+  private async numerarNotaSalida(trx: TransactionClientContract, empresaId: number) {
+    await trx.rawQuery('select pg_advisory_xact_lock(7101, ?)', [empresaId])
+    const fila = await trx
+      .from('ventas')
+      .where({ empresa_id: empresaId, serie_interna: SERIE_NOTA_SALIDA })
+      .max('correlativo_interno as ultimo')
+      .first()
+    const correlativo = Number(fila?.ultimo ?? 0) + 1
+    return {
+      serieInterna: SERIE_NOTA_SALIDA,
+      correlativoInterno: correlativo,
+      numeroInterno: `${SERIE_NOTA_SALIDA}-${String(correlativo).padStart(8, '0')}`,
+    }
+  }
+
+  /** Anula una nota de salida: no hay nada que comunicar a SUNAT, se revierte directo. */
+  async anularNotaSalida(empresa: Empresa, usuarioId: number, venta: Venta, motivo: string) {
+    if (venta.tipoDocumento !== NOTA_SALIDA) {
+      throw new ReglaNegocioError(
+        'Las boletas y facturas se anulan ante SUNAT desde Comprobantes → Anular.'
+      )
+    }
+    if (venta.estado === 'anulada')
+      throw new ReglaNegocioError('La nota de salida ya está anulada.')
+    const cobrada = await Cobro.query()
+      .whereIn('cuenta_cobrar_id', (q) =>
+        q.from('cuentas_cobrar').select('id').where('venta_id', venta.id)
+      )
+      .first()
+    if (cobrada) {
+      throw new ReglaNegocioError(
+        'La nota de salida tiene cobros registrados; anule primero los cobros.'
+      )
+    }
+    return db.transaction(async (trx) => {
+      const anulada = await this.revertir(
+        empresa,
+        usuarioId,
+        venta,
+        `Anulación ${venta.numeroInterno}: ${motivo}`,
+        trx
+      )
+      // Devuelve el dinero solo si el turno sigue abierto; con la caja cerrada se registra a mano
+      const apertura = venta.aperturaCajaId
+        ? await AperturaCaja.query({ client: trx }).where('id', venta.aperturaCajaId).first()
+        : null
+      if (apertura?.estado === 'abierta' && venta.aperturaCajaId) {
+        const pagos = await VentaPago.query({ client: trx }).where('venta_id', venta.id)
+        for (const pago of pagos) {
+          await registrarMovimientoCaja(trx, {
+            empresaId: empresa.id,
+            aperturaId: venta.aperturaCajaId,
+            tipo: 'egreso',
+            concepto: `Anulación ${venta.numeroInterno}`,
+            metodo: pago.metodo as MetodoPago,
+            monto:
+              pago.metodo === 'efectivo' ? redondearMonto(pago.monto - venta.vuelto) : pago.monto,
+            ventaId: venta.id,
+            usuarioId,
+          })
+        }
+      }
+      return anulada
+    })
   }
 
   private async resolverCliente(empresaId: number, d: DatosVenta): Promise<ClienteComprobante> {

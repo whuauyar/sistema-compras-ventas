@@ -1,14 +1,15 @@
 import { useEffect, useState } from 'react'
 import { useForm } from 'react-hook-form'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
-import { ArrowLeftRight, PackagePlus, Pencil, Plus, Search, TriangleAlert } from 'lucide-react'
+import { ArrowLeftRight, FileSpreadsheet, PackagePlus, Pencil, Plus, Search, TriangleAlert } from 'lucide-react'
 import { toast } from 'sonner'
 import { api, mensajeError } from '@/lib/api'
 import { useSesion } from '@/lib/sesion'
 import { AFECTACIONES, UNIDADES } from '@/lib/sunat'
 import type { Almacen, Paginado, Producto } from '@/lib/tipos'
-import { soles } from '@/lib/utils'
+import { cn, soles } from '@/lib/utils'
 import { BuscadorProducto, Paginacion, useDebounce } from '@/components/comunes'
+import { ImportarExcel } from '@/components/ImportarExcel'
 import { Boton, Campo, Cargando, Dialogo, Encabezado, Entrada, Insignia, Selector, Tabla, Vacio } from '@/components/ui'
 
 interface Categoria {
@@ -26,6 +27,7 @@ export function Productos() {
   const [editando, setEditando] = useState<Producto | 'nuevo' | null>(null)
   const [ajuste, setAjuste] = useState(false)
   const [transferencia, setTransferencia] = useState(false)
+  const [importar, setImportar] = useState(false)
   const b = useDebounce(buscar)
 
   const almacenes = useQuery({ queryKey: ['almacenes'], queryFn: () => api.get<Almacen[]>('/almacenes') })
@@ -47,6 +49,7 @@ export function Productos() {
             <>
               <Boton variante="secundario" onClick={() => setTransferencia(true)}><ArrowLeftRight className="size-4" /> Transferir</Boton>
               <Boton variante="secundario" onClick={() => setAjuste(true)}><PackagePlus className="size-4" /> Ajuste / inventario inicial</Boton>
+              <Boton variante="secundario" onClick={() => setImportar(true)}><FileSpreadsheet className="size-4" /> Importar</Boton>
               <Boton onClick={() => setEditando('nuevo')}><Plus className="size-4" /> Nuevo producto</Boton>
             </>
           )
@@ -97,13 +100,14 @@ export function Productos() {
         </>
       )}
       {editando && <FormProducto producto={editando === 'nuevo' ? null : editando} onCerrar={() => setEditando(null)} onGuardado={refrescar} />}
+      {importar && <ImportarProductos onCerrar={() => setImportar(false)} onImportado={refrescar} />}
       {ajuste && <FormAjuste almacenes={almacenes.data ?? []} onCerrar={() => setAjuste(false)} onGuardado={refrescar} />}
       {transferencia && <FormTransferencia almacenes={almacenes.data ?? []} onCerrar={() => setTransferencia(false)} onGuardado={refrescar} />}
     </>
   )
 }
 
-type DatosProducto = Omit<Producto, 'id' | 'categoria' | 'stock' | 'valor_stock' | 'categoria_id'> & { categoria_id: string }
+type DatosProducto = Omit<Producto, 'id' | 'codigo' | 'categoria' | 'stock' | 'valor_stock' | 'categoria_id'> & { categoria_id: string }
 
 function FormProducto({ producto, onCerrar, onGuardado }: { producto: Producto | null; onCerrar: () => void; onGuardado: () => void }) {
   const qc = useQueryClient()
@@ -112,7 +116,7 @@ function FormProducto({ producto, onCerrar, onGuardado }: { producto: Producto |
   const { register, handleSubmit, watch, setValue, formState } = useForm<DatosProducto>({
     defaultValues: producto
       ? { ...producto, categoria_id: producto.categoria_id ? String(producto.categoria_id) : '', codigo_barras: producto.codigo_barras ?? '' }
-      : { codigo: '', nombre: '', unidad: 'NIU', tip_afe_igv: '10', controla_stock: true, precio_venta: 0, stock_minimo: 0, activo: true, categoria_id: '', codigo_barras: '' },
+      : { nombre: '', unidad: 'NIU', tip_afe_igv: '10', controla_stock: true, precio_venta: 0, stock_minimo: 0, activo: true, categoria_id: '', codigo_barras: '' },
   })
   const unidad = watch('unidad')
   useEffect(() => {
@@ -139,6 +143,7 @@ function FormProducto({ producto, onCerrar, onGuardado }: { producto: Producto |
       precio_venta: Number(d.precio_venta),
       stock_minimo: Number(d.stock_minimo),
     }
+    delete (cuerpo as { codigo?: string }).codigo // el código lo asigna el servidor
     try {
       if (producto) await api.put(`/productos/${producto.id}`, cuerpo)
       else await api.post('/productos', cuerpo)
@@ -153,7 +158,9 @@ function FormProducto({ producto, onCerrar, onGuardado }: { producto: Producto |
   return (
     <Dialogo abierto titulo={producto ? 'Editar producto' : 'Nuevo producto'} onCerrar={onCerrar} ancho="max-w-2xl">
       <form onSubmit={guardar} className="grid gap-4 sm:grid-cols-2">
-        <Campo etiqueta="Código"><Entrada className="uppercase" {...register('codigo', { required: true })} /></Campo>
+        <Campo etiqueta="Código" ayuda={producto ? undefined : 'Se asigna automáticamente al guardar.'}>
+          <Entrada className="bg-slate-50 font-mono" value={producto?.codigo ?? 'Automático'} readOnly tabIndex={-1} aria-readonly />
+        </Campo>
         <Campo etiqueta="Código de barras"><Entrada {...register('codigo_barras')} /></Campo>
         <Campo etiqueta="Nombre" className="sm:col-span-2"><Entrada {...register('nombre', { required: true })} /></Campo>
         <Campo etiqueta="Categoría">
@@ -211,6 +218,7 @@ function FormAjuste({ almacenes, onCerrar, onGuardado }: { almacenes: Almacen[];
   const [observacion, setObservacion] = useState('')
   const [lineas, setLineas] = useState<LineaInventario[]>([])
   const [guardando, setGuardando] = useState(false)
+  const [modo, setModo] = useState<'manual' | 'excel'>('manual')
 
   const guardar = async () => {
     setGuardando(true)
@@ -248,9 +256,39 @@ function FormAjuste({ almacenes, onCerrar, onGuardado }: { almacenes: Almacen[];
             </Selector>
           </Campo>
         </div>
-        <LineasProductos lineas={lineas} setLineas={setLineas} conCosto={tipo === 'entrada'} />
         <Campo etiqueta="Observación"><Entrada value={observacion} onChange={(e) => setObservacion(e.target.value)} /></Campo>
-        <Boton onClick={guardar} cargando={guardando} disabled={lineas.length === 0} className="self-start">Registrar ajuste</Boton>
+        <div className="flex gap-1 rounded-md bg-slate-100 p-1 text-sm" role="tablist">
+          {(['manual', 'excel'] as const).map((m) => (
+            <button key={m} type="button" role="tab" aria-selected={modo === m} onClick={() => setModo(m)}
+              className={cn('flex-1 rounded px-3 py-1.5', modo === m ? 'bg-white font-medium shadow-sm' : 'text-slate-500')}>
+              {m === 'manual' ? 'Ingresar productos' : 'Importar desde Excel'}
+            </button>
+          ))}
+        </div>
+        {modo === 'manual' ? (
+          <>
+            <LineasProductos lineas={lineas} setLineas={setLineas} conCosto={tipo === 'entrada'} />
+            <Boton onClick={guardar} cargando={guardando} disabled={lineas.length === 0} className="self-start">Registrar ajuste</Boton>
+          </>
+        ) : (
+          <ImportarExcel<{ items: number }>
+            plantillas={[{ etiqueta: 'Plantilla del almacén (con stock actual)', ruta: `/inventario/ajustes/plantilla?almacen_id=${almacenId}` }]}
+            ruta="/inventario/ajustes/importar"
+            extras={{ almacen_id: almacenId, tipo, motivo, observacion }}
+            deshabilitado={!almacenId}
+            onImportado={(r) => {
+              toast.success(`Ajuste importado: ${r.items} producto(s) registrados en el kardex.`)
+              onGuardado()
+              onCerrar()
+            }}
+          >
+            <span className="font-medium">2. Indique la cantidad a {tipo === 'entrada' ? 'ingresar' : 'retirar'} por producto</span>
+            <span className="text-slate-500">
+              Use el almacén, tipo y motivo elegidos arriba. Las filas con cantidad vacía o 0 se ignoran.
+              {tipo === 'entrada' && ' Si deja vacío el costo unitario se usa el costo promedio actual.'}
+            </span>
+          </ImportarExcel>
+        )}
       </div>
     </Dialogo>
   )
@@ -290,6 +328,55 @@ function FormTransferencia({ almacenes, onCerrar, onGuardado }: { almacenes: Alm
         <LineasProductos lineas={lineas} setLineas={setLineas} conCosto={false} />
         <Boton onClick={guardar} cargando={guardando} disabled={lineas.length === 0 || origen === destino} className="self-start">Transferir</Boton>
       </div>
+    </Dialogo>
+  )
+}
+
+interface ResultadoImportacion {
+  creados: number
+  actualizados: number
+  categorias_creadas: number
+  codigos_asignados: string[]
+}
+
+function ImportarProductos({ onCerrar, onImportado }: { onCerrar: () => void; onImportado: () => void }) {
+  const [resultado, setResultado] = useState<ResultadoImportacion | null>(null)
+  return (
+    <Dialogo abierto titulo="Importar productos desde Excel" onCerrar={onCerrar} ancho="max-w-xl">
+      {resultado ? (
+        <div className="flex flex-col gap-3 text-sm">
+          <p className="text-base font-medium text-emerald-700">Importación completada</p>
+          <ul className="list-inside list-disc text-slate-700">
+            <li>{resultado.creados} producto(s) nuevos</li>
+            <li>{resultado.actualizados} producto(s) actualizados</li>
+            {resultado.categorias_creadas > 0 && <li>{resultado.categorias_creadas} categoría(s) creadas</li>}
+          </ul>
+          {resultado.codigos_asignados.length > 0 && (
+            <p className="text-slate-500">
+              Códigos asignados: <span className="font-mono text-xs">{resultado.codigos_asignados.length > 10 ? `${resultado.codigos_asignados[0]} … ${resultado.codigos_asignados.at(-1)}` : resultado.codigos_asignados.join(', ')}</span>
+            </p>
+          )}
+          <Boton className="self-start" onClick={onCerrar}>Cerrar</Boton>
+        </div>
+      ) : (
+        <div className="flex flex-col gap-3">
+          <p className="text-sm text-slate-500">
+            Deje la columna <b>Codigo</b> vacía para crear productos (el código se asigna solo). Con un código existente, la fila actualiza ese producto.
+            El stock no se carga aquí: use <i>Ajuste / inventario inicial</i>.
+          </p>
+          <ImportarExcel<ResultadoImportacion>
+            plantillas={[
+              { etiqueta: 'Plantilla vacía', ruta: '/productos/plantilla' },
+              { etiqueta: 'Con mis productos (para editar)', ruta: '/productos/plantilla?con_datos=1' },
+            ]}
+            ruta="/productos/importar"
+            onImportado={(r) => {
+              setResultado(r)
+              onImportado()
+            }}
+          />
+        </div>
+      )}
     </Dialogo>
   )
 }

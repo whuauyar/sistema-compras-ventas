@@ -3,12 +3,13 @@ import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { CircleCheck, Minus, Plus, ReceiptText, Search, Trash2, UserRound, X } from 'lucide-react'
 import { toast } from 'sonner'
 import { api, ApiError, mensajeError } from '@/lib/api'
-import { useSesion } from '@/lib/sesion'
+import { NOMBRE_DOCUMENTO, useSesion, type DocumentoVenta } from '@/lib/sesion'
 import { METODOS_PAGO, type Caja, type Contacto, type Paginado, type Producto } from '@/lib/tipos'
 import { cn, soles } from '@/lib/utils'
 import { BuscadorProducto, useDebounce } from '@/components/comunes'
 import { EstadoSunatBadge } from '@/components/EstadoSunat'
 import { MenuImpresion } from '@/components/MenuImpresion'
+import { ImpresionNotaSalida } from '@/components/ImpresionNotaSalida'
 import { Boton, Campo, Dialogo, Entrada, Selector } from '@/components/ui'
 import type { ComprobanteFila } from '../Comprobantes'
 
@@ -32,15 +33,25 @@ const IGV = 0.18
 
 /** Punto de venta: buscar → carrito → cliente → cobrar. Atajos: F2 buscar, F4 cliente, F9 cobrar. */
 export function Pos() {
-  const { puede } = useSesion()
+  const { puede, empresa } = useSesion()
+  const habilitados: DocumentoVenta[] = empresa?.documentos_venta?.length ? empresa.documentos_venta : ['03', '01']
+  const predeterminado: DocumentoVenta = empresa?.documento_venta_predeterminado && habilitados.includes(empresa.documento_venta_predeterminado) ? empresa.documento_venta_predeterminado : habilitados[0]
+  /** Documento por defecto para un cliente: factura si tiene RUC y está habilitada; si no, el predeterminado (sin factura para no-RUC). */
+  const docPara = (c: ClienteVenta): DocumentoVenta => {
+    if (c.tipo_doc === '6' && habilitados.includes('01') && predeterminado !== 'NS') return '01'
+    if (predeterminado === '01' && c.tipo_doc !== '6') return habilitados.find((d) => d !== '01') ?? '01'
+    return predeterminado
+  }
   const qc = useQueryClient()
   const [lineas, setLineas] = useState<Linea[]>([])
   const [cliente, setCliente] = useState<ClienteVenta>(VARIOS)
-  const [tipoDoc, setTipoDoc] = useState<'01' | '03'>('03')
+  const [tipoDoc, setTipoDoc] = useState<DocumentoVenta>(() => docPara(VARIOS))
   const [cajaId, setCajaId] = useState('')
   const [elegirCliente, setElegirCliente] = useState(false)
   const [cobrando, setCobrando] = useState(false)
   const [resultado, setResultado] = useState<ComprobanteFila | null>(null)
+  const [notaSalida, setNotaSalida] = useState<{ id: number; numero_interno: string } | null>(null)
+  const [imprimirNs, setImprimirNs] = useState(false)
   const zonaBusqueda = useRef<HTMLDivElement>(null)
   const cajas = useQuery({ queryKey: ['cajas'], queryFn: () => api.get<Caja[]>('/cajas') })
   const abiertas = (cajas.data ?? []).filter((c) => c.apertura)
@@ -92,13 +103,15 @@ export function Pos() {
 
   const cambiarCliente = (c: ClienteVenta) => {
     setCliente(c)
-    setTipoDoc(c.tipo_doc === '6' ? '01' : '03')
+    setTipoDoc(docPara(c))
   }
   const reiniciar = () => {
     setLineas([])
     setCliente(VARIOS)
-    setTipoDoc('03')
+    setTipoDoc(docPara(VARIOS))
     setResultado(null)
+    setNotaSalida(null)
+    setImprimirNs(false)
   }
 
   return (
@@ -151,11 +164,11 @@ export function Pos() {
               <span className="text-xs text-slate-500">{cliente.tipo_doc === '0' ? 'F4 · Elegir cliente' : `${cliente.tipo_doc === '6' ? 'RUC' : 'DNI'} ${cliente.num_doc}`}</span>
             </span>
           </button>
-          <div className="mt-3 grid grid-cols-2 gap-2">
-            {(['03', '01'] as const).map((t) => (
+          <div className={cn('mt-3 grid gap-2', habilitados.length === 3 ? 'grid-cols-3' : habilitados.length === 2 ? 'grid-cols-2' : 'grid-cols-1')}>
+            {habilitados.map((t) => (
               <button key={t} disabled={t === '01' && cliente.tipo_doc !== '6'} onClick={() => setTipoDoc(t)}
                 className={cn('rounded-md border px-3 py-2 text-sm font-medium disabled:cursor-not-allowed disabled:opacity-40', tipoDoc === t ? 'border-acento-600 bg-acento-50 text-acento-700' : 'border-slate-200')}>
-                {t === '03' ? 'Boleta' : 'Factura'}
+                {t === 'NS' ? 'Nota salida' : NOMBRE_DOCUMENTO[t]}
               </button>
             ))}
           </div>
@@ -182,10 +195,11 @@ export function Pos() {
       {cobrando && (
         <Cobro
           total={totales.total}
+          interno={tipoDoc === 'NS'}
           onCerrar={() => setCobrando(false)}
           onCobrar={async (pagos, credito) => {
             try {
-              const r = await api.post<{ comprobante: ComprobanteFila }>('/ventas', {
+              const r = await api.post<{ venta: { id: number; numero_interno: string | null }; comprobante: ComprobanteFila | null }>('/ventas', {
                 tipo_documento: tipoDoc,
                 caja_id: cajaId ? Number(cajaId) : null,
                 cliente_id: cliente.id,
@@ -201,7 +215,8 @@ export function Pos() {
                 pagos: credito ? undefined : pagos,
               })
               setCobrando(false)
-              setResultado(r.comprobante)
+              if (r.comprobante) setResultado(r.comprobante)
+              else setNotaSalida({ id: r.venta.id, numero_interno: r.venta.numero_interno ?? `V-${r.venta.id}` })
               qc.invalidateQueries({ queryKey: ['productos'] })
             } catch (e) {
               toast.error(mensajeError(e), { description: e instanceof ApiError && e.errores.length > 1 ? e.errores.map((x) => x.mensaje).join(' · ') : undefined })
@@ -223,6 +238,20 @@ export function Pos() {
           </div>
         </Dialogo>
       )}
+      {notaSalida && !imprimirNs && (
+        <Dialogo abierto titulo="Nota de salida registrada" onCerrar={reiniciar}>
+          <div className="flex flex-col items-center gap-3 text-center">
+            <CircleCheck className="size-10 text-emerald-600" />
+            <p className="text-lg font-semibold">{notaSalida.numero_interno}</p>
+            <p className="text-sm text-slate-500">Documento interno: no se envía a SUNAT.</p>
+            <div className="flex gap-2">
+              <Boton variante="secundario" onClick={() => setImprimirNs(true)}>Imprimir</Boton>
+              <Boton onClick={reiniciar}>Nueva venta</Boton>
+            </div>
+          </div>
+        </Dialogo>
+      )}
+      {notaSalida && imprimirNs && <ImpresionNotaSalida ventaId={notaSalida.id} onCerrar={() => setImprimirNs(false)} />}
     </div>
   )
 }
@@ -267,7 +296,7 @@ function ElegirCliente({ onCerrar, onElegir }: { onCerrar: () => void; onElegir:
   )
 }
 
-function Cobro({ total, onCerrar, onCobrar }: { total: number; onCerrar: () => void; onCobrar: (pagos: Array<{ metodo: string; monto: number; referencia?: string }>, credito: string | null) => Promise<void> }) {
+function Cobro({ total, interno, onCerrar, onCobrar }: { total: number; interno?: boolean; onCerrar: () => void; onCobrar: (pagos: Array<{ metodo: string; monto: number; referencia?: string }>, credito: string | null) => Promise<void> }) {
   const [pagos, setPagos] = useState([{ metodo: 'efectivo', monto: total, referencia: '' }])
   const [credito, setCredito] = useState(false)
   const [vence, setVence] = useState(() => new Date(Date.now() + 30 * 864e5).toISOString().slice(0, 10))
@@ -309,7 +338,7 @@ function Cobro({ total, onCerrar, onCobrar }: { total: number; onCerrar: () => v
             {vuelto > efectivo && <p className="text-sm text-rose-600">Solo el efectivo puede dar vuelto.</p>}
           </>
         )}
-        <Boton className="h-11 text-base" cargando={enviando} disabled={!valido} onClick={cobrar}>Confirmar y emitir</Boton>
+        <Boton className="h-11 text-base" cargando={enviando} disabled={!valido} onClick={cobrar}>{interno ? 'Confirmar nota de salida' : 'Confirmar y emitir'}</Boton>
       </div>
     </Dialogo>
   )

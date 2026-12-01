@@ -6,7 +6,7 @@ import Venta from '#models/venta'
 import CuentaCobrar from '#models/cuenta_cobrar'
 import { VentaService } from '#services/venta_service'
 import { auditarCtx } from '#services/auditoria_service'
-import { cobroValidator, ventaValidator } from '#validators/ventas'
+import { anularNotaSalidaValidator, cobroValidator, ventaValidator } from '#validators/ventas'
 import { listadoValidator } from '#validators/inventario'
 import { qsPlano } from '#validators/qs'
 
@@ -17,6 +17,7 @@ export default class VentasController {
     const f = await request.validateUsing(listadoValidator, { data: qsPlano(request.qs()) })
     const q = Venta.query().where('empresa_id', empresa.id).preload('comprobante')
     if (f.estado) q.where('estado', f.estado)
+    if (f.tipo_documento) q.where('tipo_documento', f.tipo_documento)
     if (f.desde) q.where('fecha', '>=', f.desde)
     if (f.hasta) q.where('fecha', '<=', f.hasta)
     if (f.buscar) {
@@ -25,6 +26,7 @@ export default class VentasController {
         w
           .whereILike('cliente_razon_social', t)
           .orWhere('cliente_num_doc', f.buscar!)
+          .orWhereILike('numero_interno', t)
           .orWhereHas('comprobante', (c) => c.whereILike('numero_completo', t))
       )
     }
@@ -69,11 +71,24 @@ export default class VentasController {
     await auditarCtx(ctx, 'venta.registrar', 'venta', venta.id, {
       despues: {
         total: venta.total,
-        comprobante: comprobante.numeroCompleto,
-        estado: comprobante.sunatEstado,
+        documento: comprobante?.numeroCompleto ?? venta.numeroInterno,
+        estado: comprobante?.sunatEstado ?? 'nota_salida',
       },
     })
     return ctx.response.created({ venta, comprobante })
+  }
+
+  /** Anula una nota de salida (documento interno): repone stock, anula cuotas y devuelve caja. */
+  async anular(ctx: HttpContext) {
+    const venta = await Venta.query()
+      .where({ id: ctx.params.id, empresaId: ctx.empresa.id })
+      .firstOrFail()
+    const { motivo } = await ctx.request.validateUsing(anularNotaSalidaValidator)
+    const anulada = await servicio.anularNotaSalida(ctx.empresa, ctx.auth.user!.id, venta, motivo)
+    await auditarCtx(ctx, 'venta.anular_nota_salida', 'venta', venta.id, {
+      despues: { numero: venta.numeroInterno, motivo },
+    })
+    return anulada
   }
 
   async cuentasPorCobrar({ empresa, request }: HttpContext) {

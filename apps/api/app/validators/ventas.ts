@@ -1,4 +1,5 @@
 import vine from '@vinejs/vine'
+import { DOCUMENTOS_VENTA } from '#constants/ventas'
 import { TIPOS_DOC_IDENTIDAD } from '#constants/sunat'
 
 const metodo = () =>
@@ -6,7 +7,7 @@ const metodo = () =>
 
 export const ventaValidator = vine.compile(
   vine.object({
-    tipo_documento: vine.enum(['01', '03'] as const),
+    tipo_documento: vine.enum(DOCUMENTOS_VENTA),
     serie: vine.string().trim().toUpperCase().optional(),
     almacen_id: vine.number().positive().optional(),
     caja_id: vine.number().positive().nullable().optional(),
@@ -77,4 +78,8 @@ export const cierreValidator = vine.compile(
     monto_declarado: vine.number().min(0),
     observacion: vine.string().trim().maxLength(500).nullable().optional(),
   })
+)
+
+export const anularNotaSalidaValidator = vine.compile(
+  vine.object({ motivo: vine.string().trim().minLength(3).maxLength(200) })
 )

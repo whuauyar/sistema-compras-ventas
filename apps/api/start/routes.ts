@@ -159,6 +159,12 @@ router
         router
           .put('categorias/:id', [CatalogoController, 'actualizarCategoria'])
           .use(p('inventario.gestionar'))
+        router
+          .get('productos/plantilla', [CatalogoController, 'plantillaProductos'])
+          .use(p('inventario.gestionar'))
+        router
+          .post('productos/importar', [CatalogoController, 'importarProductos'])
+          .use(p('inventario.gestionar'))
         router.get('productos', [CatalogoController, 'productos']).use(verProductos)
         router.get('productos/:id', [CatalogoController, 'producto']).use(verProductos)
         router
@@ -170,6 +176,12 @@ router
 
         router.get('almacenes', [InventarioController, 'almacenes']).use(verProductos)
         router.get('inventario/kardex', [InventarioController, 'kardex']).use(p('inventario.ver'))
+        router
+          .get('inventario/ajustes/plantilla', [InventarioController, 'plantillaAjuste'])
+          .use(p('inventario.gestionar'))
+        router
+          .post('inventario/ajustes/importar', [InventarioController, 'importarAjuste'])
+          .use(p('inventario.gestionar'))
         router
           .post('inventario/ajustes', [InventarioController, 'ajuste'])
           .use(p('inventario.gestionar'))
@@ -218,8 +230,10 @@ router
         router.get('ventas', [VentasController, 'index']).use(p('ventas.ver'))
         router.get('ventas/:id', [VentasController, 'show']).use(p('ventas.ver'))
         router
+          // comprobantes.emitir se exige en el servicio solo para boleta/factura
           .post('ventas', [VentasController, 'store'])
-          .use(p('ventas.crear', 'comprobantes.emitir'))
+          .use(p('ventas.crear'))
+        router.post('ventas/:id/anular', [VentasController, 'anular']).use(p('ventas.anular'))
         router
           .get('cuentas-por-cobrar', [VentasController, 'cuentasPorCobrar'])
           .use(p('cxc.gestionar'))

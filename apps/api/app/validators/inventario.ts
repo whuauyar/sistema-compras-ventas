@@ -13,7 +13,8 @@ export const categoriaValidator = vine.compile(
 
 export const productoValidator = vine.compile(
   vine.object({
-    codigo: vine.string().trim().toUpperCase().minLength(1).maxLength(30),
+    // El código lo genera el sistema; se acepta y se ignora por compatibilidad
+    codigo: vine.string().trim().maxLength(30).optional(),
     codigo_barras: vine.string().trim().maxLength(50).nullable().optional(),
     nombre: vine.string().trim().minLength(2).maxLength(250),
     descripcion: vine.string().trim().maxLength(2000).nullable().optional(),
@@ -156,5 +157,26 @@ export const listadoValidator = vine.compile(
     producto_id: vine.number().positive().optional(),
     categoria_id: vine.number().positive().optional(),
     solo_bajo_minimo: vine.boolean().optional(),
+    tipo_documento: vine.string().trim().maxLength(2).optional(),
+  })
+)
+
+export const importarArchivoValidator = vine.compile(
+  vine.object({
+    archivo: vine.file({ size: '5mb', extnames: ['xlsx'] }),
+  })
+)
+
+export const plantillaAjusteValidator = vine.compile(
+  vine.object({ almacen_id: vine.number().positive() })
+)
+
+export const importarAjusteValidator = vine.compile(
+  vine.object({
+    archivo: vine.file({ size: '5mb', extnames: ['xlsx'] }),
+    almacen_id: vine.number().positive(),
+    tipo: vine.enum(['entrada', 'salida'] as const),
+    motivo: vine.enum(['inventario_inicial', 'ajuste', 'merma', 'otro'] as const),
+    observacion: vine.string().trim().maxLength(500).nullable().optional(),
   })
 )

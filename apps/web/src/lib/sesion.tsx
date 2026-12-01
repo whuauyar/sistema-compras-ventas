@@ -10,7 +10,13 @@ export interface EmpresaSesion {
   entorno: 'beta' | 'production'
   rol: { id: number; nombre: string }
   permisos: string[]
+  /** Documentos de venta habilitados: '03' Boleta, '01' Factura, 'NS' Nota de salida */
+  documentos_venta?: DocumentoVenta[]
+  documento_venta_predeterminado?: DocumentoVenta
 }
+
+export type DocumentoVenta = '03' | '01' | 'NS'
+export const NOMBRE_DOCUMENTO: Record<DocumentoVenta, string> = { '03': 'Boleta', '01': 'Factura', NS: 'Nota de salida' }
 
 export interface UsuarioSesion {
   id: number
